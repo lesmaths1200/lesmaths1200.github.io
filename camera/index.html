@@ -16,13 +16,14 @@
   p { margin: 0; max-width: 34em; line-height: 1.4; }
   #qr { background: #fff; padding: 16px; border-radius: 12px; width: min(60vmin, 420px); }
   #qr svg { display: block; width: 100%; height: auto; }
-  video, #photo, #photo2 { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
-  #scene { position: fixed; inset: 0; overflow: visible; }
-  #scene.zoom { cursor: zoom-out; }
-  #scene img { cursor: zoom-in; }
-  #scene.zoom img { cursor: zoom-out; }
-  .repere { position: fixed; z-index: 1; top: 12px; font-size: 2rem; font-weight: 700;
-    background: #f2f4f7; color: #111418; border-radius: 10px; padding: 2px 16px; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  .case { position: fixed; top: 0; bottom: 0; overflow: hidden; background: #000; touch-action: none; }
+  .case img { position: absolute; left: 50%; top: 50%; object-fit: contain; max-width: none;
+    user-select: none; -webkit-user-drag: none; cursor: zoom-in; }
+  .case.zoom img { cursor: grab; }
+  .entete { position: absolute; z-index: 1; top: 12px; left: 12px; display: flex; gap: 8px; align-items: center; }
+  .repere { font-size: 2rem; font-weight: 700; background: #f2f4f7; color: #111418;
+    border-radius: 10px; padding: 2px 16px; }
   .barre { position: fixed; z-index: 2; left: 0; right: 0; bottom: max(12px, env(safe-area-inset-bottom));
     display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 0 8px; }
   button { font: inherit; border: 0; border-radius: 999px; padding: 12px 18px;
@@ -46,13 +47,15 @@
     <div id="qr">…</div>
     <p>Ouvrez l'appareil photo, visez le code et touchez le lien.</p>
   </main>
-  <div id="scene">
-    <video id="ecran" autoplay playsinline muted hidden></video>
-    <img id="photo2" alt="Photo précédente" hidden>
-    <img id="photo" alt="Photo de la feuille" hidden>
+  <video id="ecran" autoplay playsinline muted hidden></video>
+  <div class="case" id="caseA" hidden>
+    <div class="entete"><span class="repere">A</span><button id="tournerA">Pivoter A</button></div>
+    <img id="photo2" alt="Photo précédente" draggable="false">
   </div>
-  <span class="repere" id="repA" style="left: 12px" hidden>A</span>
-  <span class="repere" id="repB" style="left: calc(50% + 12px)" hidden>B</span>
+  <div class="case" id="caseB" hidden>
+    <div class="entete" id="enteteB"><span class="repere">B</span><button id="tournerB">Pivoter B</button></div>
+    <img id="photo" alt="Photo de la feuille" draggable="false">
+  </div>
   <div class="barre" id="outils" hidden>
     <button id="direct" hidden>Retour au direct</button>
     <button id="comparer" hidden>Comparer</button>
@@ -111,7 +114,8 @@ function surveiller(appel, connecte, perdu) {
 
 function ordinateur() {
   $("ordi").hidden = false;
-  const video = $("ecran"), photo = $("photo"), avant = $("photo2"), scene = $("scene");
+  const video = $("ecran"), photo = $("photo"), avant = $("photo2");
+  const caseA = $("caseA"), caseB = $("caseB");
   let peer, actif = null, angle = 0, minuterie;
 
   function nouvelleSession() {
@@ -171,39 +175,64 @@ function ordinateur() {
   }
 
   let compare = false;
-  // Place un élément dans une colonne de l'écran (gauche et largeur en %).
-  function placer(el, gauche, largeur) {
-    Object.assign(el.style, angle % 180 !== 0
-      ? { width: "100vh", height: largeur + "vw", left: (gauche + largeur / 2) + "%", top: "50%",
-          right: "auto", bottom: "auto", transform: `translate(-50%, -50%) rotate(${angle}deg)` }
-      : { width: largeur + "%", height: "100%", left: gauche + "%", top: "0",
-          right: "auto", bottom: "auto", transform: `rotate(${angle}deg)` });
+  // Chaque photo garde sa rotation, son zoom et son décalage.
+  const neuve = () => ({ angle: 0, z: 1, x: 0, y: 0 });
+  const vueA = neuve(), vueB = neuve();
+
+  function placer(img, v) {
+    const boite = img.parentElement, l = boite.clientWidth, h = boite.clientHeight;
+    const couche = v.angle % 180 !== 0;
+    img.style.width = (couche ? h : l) + "px";
+    img.style.height = (couche ? l : h) + "px";
+    img.style.transform =
+      `translate(-50%, -50%) translate(${v.x}px, ${v.y}px) scale(${v.z}) rotate(${v.angle}deg)`;
+    boite.classList.toggle("zoom", v.z > 1);
   }
+  function replacer() { placer(avant, vueA); placer(photo, vueB); }
   function tourner() {
-    placer(video, 0, 100);
-    placer(avant, 0, 50);
-    placer(photo, compare ? 50 : 0, compare ? 50 : 100);
+    const couche = angle % 180 !== 0;
+    Object.assign(video.style, couche
+      ? { width: "100vh", height: "100vw", left: "50%", top: "50%", right: "auto", bottom: "auto",
+          transform: `translate(-50%, -50%) rotate(${angle}deg)` }
+      : { width: "100%", height: "100%", left: "0", top: "0", right: "auto", bottom: "auto",
+          transform: `rotate(${angle}deg)` });
   }
-  function dezoomer() { scene.classList.remove("zoom"); scene.style.transform = ""; }
+  function pivoter(v) { v.angle = (v.angle + 90) % 360; v.z = 1; v.x = v.y = 0; replacer(); }
+  // Agrandit en gardant sous la souris le point visé.
+  function zoomer(img, v, z, e) {
+    const c = img.parentElement.getBoundingClientRect();
+    const px = e.clientX - c.left - c.width / 2, py = e.clientY - c.top - c.height / 2;
+    z = Math.min(6, Math.max(1, z));
+    v.x = z === 1 ? 0 : px - (px - v.x) * z / v.z;
+    v.y = z === 1 ? 0 : py - (py - v.y) * z / v.z;
+    v.z = z;
+    placer(img, v);
+  }
   // vue : "direct", "photo" ou "compare"
   function afficher(vue) {
     compare = vue === "compare";
-    dezoomer();
-    photo.hidden = vue === "direct";
-    avant.hidden = $("repA").hidden = $("repB").hidden = !compare;
+    caseA.hidden = !compare;
+    caseB.hidden = vue === "direct";
+    caseB.style.left = compare ? "50%" : "0";
+    caseB.style.width = compare ? "50%" : "100%";
+    caseA.style.left = "0"; caseA.style.width = "50%";
+    $("enteteB").hidden = !compare;
     video.style.opacity = vue === "direct" ? "" : "0";
     $("direct").hidden = vue === "direct";
     $("figer").hidden = vue !== "direct";
+    $("tourner").hidden = compare;
     $("comparer").hidden = !avant.getAttribute("src");
     $("comparer").textContent = compare ? "Une seule photo" : "Comparer";
-    tourner();
+    replacer();
   }
   function montrer(donnees) {
     if (photo.getAttribute("src")) {
       if (avant.getAttribute("src")) URL.revokeObjectURL(avant.src);
       avant.src = photo.src;
+      Object.assign(vueA, vueB);
     }
     photo.src = URL.createObjectURL(new Blob([donnees], { type: "image/jpeg" }));
+    Object.assign(vueB, neuve(), { angle: vueB.angle });
     // En pleine comparaison, la nouvelle photo devient B et l'ancienne B devient A.
     afficher(compare ? "compare" : "photo");
   }
@@ -213,15 +242,35 @@ function ordinateur() {
       if (img.getAttribute("src")) URL.revokeObjectURL(img.src);
       img.removeAttribute("src");
     }
+    Object.assign(vueA, neuve()); Object.assign(vueB, neuve());
     revenir();
   }
-  // Clic : agrandir l'endroit visé ; second clic : vue entière.
-  for (const img of [photo, avant]) img.addEventListener("click", e => {
-    if (scene.classList.contains("zoom")) return dezoomer();
-    scene.style.transformOrigin = `${e.clientX}px ${e.clientY}px`;
-    scene.style.transform = "scale(2.5)";
-    scene.classList.add("zoom");
-  });
+  // Clic : agrandir ou revenir. Molette : régler. Glisser : déplacer.
+  for (const [img, v] of [[avant, vueA], [photo, vueB]]) {
+    const boite = img.parentElement;
+    let depart = null, glisse = false;
+    boite.addEventListener("pointerdown", e => {
+      if (e.target.closest("button") || e.button !== 0) return;
+      depart = { x: e.clientX, y: e.clientY, vx: v.x, vy: v.y }; glisse = false;
+      boite.setPointerCapture(e.pointerId);
+    });
+    boite.addEventListener("pointermove", e => {
+      if (!depart) return;
+      const dx = e.clientX - depart.x, dy = e.clientY - depart.y;
+      if (Math.hypot(dx, dy) > 6) glisse = true;
+      if (glisse && v.z > 1) { v.x = depart.vx + dx; v.y = depart.vy + dy; placer(img, v); }
+    });
+    boite.addEventListener("pointerup", e => {
+      if (depart && !glisse) zoomer(img, v, v.z > 1 ? 1 : 2.5, e);
+      depart = null;
+    });
+    boite.addEventListener("pointercancel", () => { depart = null; });
+    boite.addEventListener("wheel", e => {
+      e.preventDefault();
+      zoomer(img, v, v.z * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e);
+    }, { passive: false });
+  }
+  addEventListener("resize", replacer);
   function bouger() {
     document.body.classList.remove("calme");
     clearTimeout(minuterie);
@@ -238,7 +287,12 @@ function ordinateur() {
 
   $("direct").onclick = revenir;
   $("comparer").onclick = () => afficher(compare ? "photo" : "compare");
-  $("tourner").onclick = () => { dezoomer(); angle = (angle + 90) % 360; tourner(); };
+  $("tourner").onclick = () => {
+    if (!caseB.hidden) return pivoter(vueB);
+    angle = (angle + 90) % 360; tourner();
+  };
+  $("tournerA").onclick = () => pivoter(vueA);
+  $("tournerB").onclick = () => pivoter(vueB);
   $("figer").onclick = figer;
   $("plein").onclick = pleinEcran;
   $("nouveau").onclick = nouvelleSession;
@@ -247,7 +301,7 @@ function ordinateur() {
     if (video.hidden || e.target.tagName === "BUTTON") return;
     if (e.key === "Escape") revenir();
     if (e.key === "r") $("tourner").click();
-    if (e.key === " " && photo.hidden) { e.preventDefault(); figer(); }
+    if (e.key === " " && caseB.hidden) { e.preventDefault(); figer(); }
     if (e.key === "f") pleinEcran();
   });
   nouvelleSession();
