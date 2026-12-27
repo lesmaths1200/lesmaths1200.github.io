@@ -46,7 +46,7 @@
 <!-- Ordinateur -->
 <section id="ordi" hidden>
   <main id="accueil">
-    <h1>Scannez avec l'iPhone</h1>
+    <h1>Scannez avec votre téléphone</h1>
     <div id="qr">…</div>
     <p>Ouvrez l'appareil photo, visez le code et touchez le lien.</p>
   </main>
@@ -346,7 +346,7 @@ function telephone(id) {
         video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }
       });
     } catch (e) {
-      return arreter("Caméra refusée ou indisponible. Ouvrez la page dans Safari.");
+      return arreter("Caméra refusée ou indisponible. Ouvrez la page dans Safari ou Chrome.");
     }
     video.srcObject = flux;
     video.hidden = $("commandes").hidden = false;
@@ -391,7 +391,7 @@ function telephone(id) {
     toile.toBlob(async image => envoi.send(await image.arrayBuffer()), "image/jpeg", 0.92);
   };
   // Masqué : l'ordinateur cache la vidéo et ne la reçoit plus,
-  // mais l'iPhone garde son image pour cadrer et photographier.
+  // mais le téléphone garde son image pour cadrer et photographier.
   let envoiVideo;
   $("pause").onclick = async () => {
     if (!canal || !canal.open || !envoiVideo) return;
