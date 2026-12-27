@@ -1,1 +1,351 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Visualiseur – LesMaths1200</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #111418; color: #f2f4f7;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  [hidden] { display: none !important; }
+  main { position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 16px; padding: 16px; text-align: center; }
+  h1 { margin: 0; font-size: 1.6rem; }
+  p { margin: 0; max-width: 34em; line-height: 1.4; }
+  #qr { background: #fff; padding: 16px; border-radius: 12px; width: min(60vmin, 420px); }
+  #qr svg { display: block; width: 100%; height: auto; }
+  video, #photo, #photo2 { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #scene { position: fixed; inset: 0; overflow: visible; }
+  #scene.zoom { cursor: zoom-out; }
+  #scene img { cursor: zoom-in; }
+  #scene.zoom img { cursor: zoom-out; }
+  .repere { position: fixed; z-index: 1; top: 12px; font-size: 2rem; font-weight: 700;
+    background: #f2f4f7; color: #111418; border-radius: 10px; padding: 2px 16px; }
+  .barre { position: fixed; z-index: 2; left: 0; right: 0; bottom: max(12px, env(safe-area-inset-bottom));
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 0 8px; }
+  button { font: inherit; border: 0; border-radius: 999px; padding: 12px 18px;
+    background: #f2f4f7; color: #111418; cursor: pointer; }
+  #outils { transition: opacity .3s; }
+  body.calme #outils { opacity: 0; }
+  body.calme { cursor: none; }
+  #etat { position: fixed; z-index: 2; top: max(10px, env(safe-area-inset-top)); left: 50%;
+    transform: translateX(-50%); background: rgba(0,0,0,.7); padding: 6px 14px;
+    border-radius: 999px; white-space: nowrap; max-width: 96vw; overflow: hidden; }
+  #etat:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="etat" role="status"></div>
 
+<!-- Ordinateur -->
+<section id="ordi" hidden>
+  <main id="accueil">
+    <h1>Scannez avec l'iPhone</h1>
+    <div id="qr">…</div>
+    <p>Ouvrez l'appareil photo, visez le code et touchez le lien.</p>
+  </main>
+  <div id="scene">
+    <video id="ecran" autoplay playsinline muted hidden></video>
+    <img id="photo2" alt="Photo précédente" hidden>
+    <img id="photo" alt="Photo de la feuille" hidden>
+  </div>
+  <span class="repere" id="repA" style="left: 12px" hidden>A</span>
+  <span class="repere" id="repB" style="left: calc(50% + 12px)" hidden>B</span>
+  <div class="barre" id="outils" hidden>
+    <button id="direct" hidden>Retour au direct</button>
+    <button id="comparer" hidden>Comparer</button>
+    <button id="tourner">Pivoter</button>
+    <button id="figer">Figer</button>
+    <button id="plein">Plein écran</button>
+    <button id="nouveau">Déconnecter</button>
+  </div>
+</section>
+
+<!-- Téléphone -->
+<section id="tel" hidden>
+  <video id="apercu" autoplay playsinline muted hidden></video>
+  <main id="depart">
+    <h1>Visualiseur</h1>
+    <p>La caméra sera diffusée sur l'ordinateur. Cadrez uniquement votre feuille.</p>
+    <button id="demarrer">Démarrer la caméra</button>
+  </main>
+  <div class="barre" id="commandes" hidden>
+    <button id="prendre" disabled>📷 Photo</button>
+    <button id="pause">Masquer le direct</button>
+    <button id="stop">Arrêter</button>
+  </div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const etat = t => { $("etat").textContent = t; };
+const cible = new URLSearchParams(location.hash.slice(1)).get("id");
+
+if (typeof Peer === "undefined" || typeof qrcode === "undefined") {
+  etat("Chargement impossible : vérifiez la connexion internet.");
+} else if (cible) {
+  telephone(cible);
+} else {
+  ordinateur();
+}
+
+// Surveille la liaison vidéo et signale sa perte.
+function surveiller(appel, connecte, perdu) {
+  const pc = appel.peerConnection;
+  let delai, fini = false;
+  const finir = () => { if (!fini) { fini = true; clearTimeout(delai); clearTimeout(limite); perdu(); } };
+  const limite = setTimeout(() => { if (pc.connectionState !== "connected") finir(); }, 20000);
+  pc.addEventListener("connectionstatechange", () => {
+    clearTimeout(delai);
+    if (pc.connectionState === "connected") { clearTimeout(limite); connecte(pc); }
+    else if (pc.connectionState === "disconnected") delai = setTimeout(finir, 6000);
+    else if (pc.connectionState === "failed" || pc.connectionState === "closed") finir();
+  });
+  appel.on("close", finir);
+}
+
+function ordinateur() {
+  $("ordi").hidden = false;
+  const video = $("ecran"), photo = $("photo"), avant = $("photo2"), scene = $("scene");
+  let peer, actif = null, angle = 0, minuterie;
+
+  function nouvelleSession() {
+    if (peer) peer.destroy();
+    actif = null; angle = 0; tourner();
+    video.srcObject = null;
+    video.style.visibility = "";
+    oublier();
+    video.hidden = $("outils").hidden = true;
+    $("accueil").hidden = false;
+    $("figer").textContent = "Figer";
+    $("qr").textContent = "…";
+    etat("Préparation du code…");
+
+    const hasard = crypto.getRandomValues(new Uint8Array(12));
+    const id = "lm1200-" + Array.from(hasard, o => (o % 36).toString(36)).join("");
+    peer = new Peer(id);
+
+    peer.on("open", () => {
+      const lien = location.href.split("#")[0] + "#id=" + id;
+      const qr = qrcode(0, "M");
+      qr.addData(lien); qr.make();
+      $("qr").innerHTML = qr.createSvgTag({ cellSize: 8, margin: 0, scalable: true });
+      $("qr").dataset.lien = lien;
+      etat("");
+    });
+
+    peer.on("call", appel => {
+      if (actif) { appel.close(); return; }   // un seul téléphone à la fois
+      actif = appel;
+      $("qr").textContent = "…";              // le code disparaît dès le premier scan
+      etat("Connexion…");
+      appel.answer();
+      appel.on("stream", flux => { video.srcObject = flux; video.play().catch(() => {}); });
+      surveiller(appel,
+        () => { $("accueil").hidden = true; video.hidden = $("outils").hidden = false; etat(""); bouger(); },
+        () => { if (actif === appel) { nouvelleSession(); etat("Liaison perdue. Scannez le nouveau code."); } });
+    });
+
+    peer.on("connection", canal => {
+      canal.on("data", donnees => {
+        // Seul le téléphone qui filme peut envoyer des photos.
+        if (!actif || canal.peer !== actif.peer) return;
+        if (typeof donnees === "string") {   // direct masqué ou rétabli
+          video.style.visibility = donnees === "masque" ? "hidden" : "";
+          return;
+        }
+        montrer(donnees);
+        canal.send("recue");
+      });
+    });
+
+    peer.on("disconnected", () => { if (!peer.destroyed) setTimeout(() => !peer.destroyed && peer.reconnect(), 2000); });
+    peer.on("error", e => {
+      if (!actif && e.type !== "peer-unavailable") etat("Erreur de connexion (" + e.type + "). Rechargez la page.");
+    });
+  }
+
+  let compare = false;
+  // Place un élément dans une colonne de l'écran (gauche et largeur en %).
+  function placer(el, gauche, largeur) {
+    Object.assign(el.style, angle % 180 !== 0
+      ? { width: "100vh", height: largeur + "vw", left: (gauche + largeur / 2) + "%", top: "50%",
+          right: "auto", bottom: "auto", transform: `translate(-50%, -50%) rotate(${angle}deg)` }
+      : { width: largeur + "%", height: "100%", left: gauche + "%", top: "0",
+          right: "auto", bottom: "auto", transform: `rotate(${angle}deg)` });
+  }
+  function tourner() {
+    placer(video, 0, 100);
+    placer(avant, 0, 50);
+    placer(photo, compare ? 50 : 0, compare ? 50 : 100);
+  }
+  function dezoomer() { scene.classList.remove("zoom"); scene.style.transform = ""; }
+  // vue : "direct", "photo" ou "compare"
+  function afficher(vue) {
+    compare = vue === "compare";
+    dezoomer();
+    photo.hidden = vue === "direct";
+    avant.hidden = $("repA").hidden = $("repB").hidden = !compare;
+    video.style.opacity = vue === "direct" ? "" : "0";
+    $("direct").hidden = vue === "direct";
+    $("figer").hidden = vue !== "direct";
+    $("comparer").hidden = !avant.getAttribute("src");
+    $("comparer").textContent = compare ? "Une seule photo" : "Comparer";
+    tourner();
+  }
+  function montrer(donnees) {
+    if (photo.getAttribute("src")) {
+      if (avant.getAttribute("src")) URL.revokeObjectURL(avant.src);
+      avant.src = photo.src;
+    }
+    photo.src = URL.createObjectURL(new Blob([donnees], { type: "image/jpeg" }));
+    // En pleine comparaison, la nouvelle photo devient B et l'ancienne B devient A.
+    afficher(compare ? "compare" : "photo");
+  }
+  function revenir() { afficher("direct"); }
+  function oublier() {
+    for (const img of [photo, avant]) {
+      if (img.getAttribute("src")) URL.revokeObjectURL(img.src);
+      img.removeAttribute("src");
+    }
+    revenir();
+  }
+  // Clic : agrandir l'endroit visé ; second clic : vue entière.
+  for (const img of [photo, avant]) img.addEventListener("click", e => {
+    if (scene.classList.contains("zoom")) return dezoomer();
+    scene.style.transformOrigin = `${e.clientX}px ${e.clientY}px`;
+    scene.style.transform = "scale(2.5)";
+    scene.classList.add("zoom");
+  });
+  function bouger() {
+    document.body.classList.remove("calme");
+    clearTimeout(minuterie);
+    minuterie = setTimeout(() => { if (!video.hidden) document.body.classList.add("calme"); }, 2500);
+  }
+  function figer() {
+    if (video.paused) { video.play(); $("figer").textContent = "Figer"; etat(""); }
+    else { video.pause(); $("figer").textContent = "Reprendre"; etat("Image figée"); }
+  }
+  function pleinEcran() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  }
+
+  $("direct").onclick = revenir;
+  $("comparer").onclick = () => afficher(compare ? "photo" : "compare");
+  $("tourner").onclick = () => { dezoomer(); angle = (angle + 90) % 360; tourner(); };
+  $("figer").onclick = figer;
+  $("plein").onclick = pleinEcran;
+  $("nouveau").onclick = nouvelleSession;
+  addEventListener("mousemove", bouger);
+  addEventListener("keydown", e => {
+    if (video.hidden || e.target.tagName === "BUTTON") return;
+    if (e.key === "Escape") revenir();
+    if (e.key === "r") $("tourner").click();
+    if (e.key === " " && photo.hidden) { e.preventDefault(); figer(); }
+    if (e.key === "f") pleinEcran();
+  });
+  nouvelleSession();
+}
+
+function telephone(id) {
+  $("tel").hidden = false;
+  const video = $("apercu");
+  let peer, flux, verrou, canal, attente, masque = false;
+
+  async function garderAllume() {
+    try { verrou = await navigator.wakeLock.request("screen"); } catch (e) {}
+  }
+  function arreter(message) {
+    if (peer) peer.destroy();
+    if (flux) flux.getTracks().forEach(t => t.stop());
+    if (verrou) verrou.release().catch(() => {});
+    peer = flux = verrou = canal = null;
+    clearTimeout(attente);
+    $("prendre").disabled = true;
+    video.hidden = $("commandes").hidden = true;
+    $("depart").hidden = false;
+    $("demarrer").disabled = false;
+    $("pause").textContent = "Masquer le direct";
+    masque = false;
+    etat(message || "");
+  }
+
+  $("demarrer").onclick = async () => {
+    $("demarrer").disabled = true;
+    etat("Accès à la caméra…");
+    try {
+      flux = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+      });
+    } catch (e) {
+      return arreter("Caméra refusée ou indisponible. Ouvrez la page dans Safari.");
+    }
+    video.srcObject = flux;
+    video.hidden = $("commandes").hidden = false;
+    $("depart").hidden = true;
+    garderAllume();
+    etat("Connexion à l'ordinateur…");
+
+    peer = new Peer();
+    peer.on("open", () => {
+      const appel = peer.call(id, flux);
+      envoiVideo = appel.peerConnection.getSenders().find(x => x.track && x.track.kind === "video");
+      canal = peer.connect(id, { reliable: true });
+      canal.on("open", () => { $("prendre").disabled = false; if (masque) canal.send("masque"); });
+      canal.on("data", () => { clearTimeout(attente); $("prendre").disabled = false; etat("Photo affichée ✓"); });
+      surveiller(appel,
+        async pc => {
+          etat("En direct");
+          // Pour l'écriture : privilégier la netteté à la fluidité.
+          const envoi = pc.getSenders().find(s => s.track && s.track.kind === "video");
+          if (!envoi) return;
+          const p = envoi.getParameters();
+          p.degradationPreference = "maintain-resolution";
+          if (p.encodings && p.encodings[0]) p.encodings[0].maxBitrate = 4000000;
+          try { await envoi.setParameters(p); } catch (e) {}
+        },
+        () => arreter("Liaison perdue. Rescannez le code affiché."));
+    });
+    peer.on("error", e => arreter(e.type === "peer-unavailable"
+      ? "Code expiré. Rescannez le code affiché."
+      : "Erreur de connexion (" + e.type + ")."));
+  };
+
+  $("prendre").onclick = () => {
+    if (!canal || !canal.open || !video.videoWidth) return;
+    const toile = document.createElement("canvas");
+    toile.width = video.videoWidth; toile.height = video.videoHeight;
+    toile.getContext("2d").drawImage(video, 0, 0);
+    $("prendre").disabled = true;
+    etat("Envoi de la photo…");
+    attente = setTimeout(() => { $("prendre").disabled = false; etat("Envoi échoué, réessayez."); }, 20000);
+    const envoi = canal;
+    toile.toBlob(async image => envoi.send(await image.arrayBuffer()), "image/jpeg", 0.92);
+  };
+  // Masqué : l'ordinateur cache la vidéo et ne la reçoit plus,
+  // mais l'iPhone garde son image pour cadrer et photographier.
+  let envoiVideo;
+  $("pause").onclick = async () => {
+    if (!canal || !canal.open || !envoiVideo) return;
+    masque = !masque;
+    canal.send(masque ? "masque" : "direct");
+    await envoiVideo.replaceTrack(masque ? null : flux.getVideoTracks()[0]);
+    $("pause").textContent = masque ? "Montrer le direct" : "Masquer le direct";
+    etat(masque ? "Direct masqué (photo possible)" : "En direct");
+  };
+  $("stop").onclick = () => arreter("Diffusion arrêtée.");
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && flux) garderAllume();
+  });
+  addEventListener("hashchange", () => location.reload());
+}
+</script>
+</body>
+</html>
