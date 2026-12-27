@@ -16,6 +16,9 @@
   p { margin: 0; max-width: 34em; line-height: 1.4; }
   #qr { background: #fff; padding: 16px; border-radius: 12px; width: min(60vmin, 420px); }
   #qr svg { display: block; width: 100%; height: auto; }
+  #qr { position: relative; color: #111418; }
+  #qr img { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: 24%; height: auto; background: #fff; border-radius: 8px; padding: 3px; }
   video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
   .case { position: fixed; top: 0; bottom: 0; overflow: hidden; background: #000; touch-action: none; }
   .case img { position: absolute; left: 50%; top: 50%; object-fit: contain; max-width: none;
@@ -136,10 +139,14 @@ function ordinateur() {
 
     peer.on("open", () => {
       const lien = location.href.split("#")[0] + "#id=" + id;
-      const qr = qrcode(0, "M");
+      const qr = qrcode(0, "H");   // H : reste lisible avec le logo au centre
       qr.addData(lien); qr.make();
       $("qr").innerHTML = qr.createSvgTag({ cellSize: 8, margin: 0, scalable: true });
       $("qr").dataset.lien = lien;
+      const logo = new Image();
+      logo.alt = "Maths 1200";
+      logo.onload = () => { if ($("qr").dataset.lien === lien && !actif) $("qr").append(logo); };
+      logo.src = "../img/maths1200-icone.png";
       etat("");
     });
 
